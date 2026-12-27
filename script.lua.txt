@@ -1,0 +1,169 @@
+--[[ ===================================================================
+     VENICE UNIVERSAL MENU  ·  v2.5  ·  Luau
+     Draggable in-game cheat menu with a Jnkie-synced key gate,
+     universal modules, an optimization suite, and per-game tabs.
+
+     JNKIE SETUP  (dashboard -> your service)
+       Fill CONFIG.Jnkie before using this file:
+         Service    = your service name or numeric ID
+         Identifier = YOUR Jnkie user ID (owner, not the Roblox user)
+       Key routes live in CONFIG.KeyPages — GUI, Linkvertise, Lootlabs.
+       Keys are validated with Junkie.check_key() and bind to the
+       first device that redeems them. Saved keys are trusted offline.
+
+     KEYBINDS
+       RightShift ....... open / close menu
+       T ................ teleport to mouse (while enabled)
+       Space / LCtrl .... fly up / down (while flying)
+     =================================================================== ]]
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
+local Lighting         = game:GetService("Lighting")
+local TeleportService  = game:GetService("TeleportService")
+local HttpService      = game:GetService("HttpService")
+local VirtualUser      = game:GetService("VirtualUser")
+local GuiService       = game:GetService("GuiService")
+
+local LP = Players.LocalPlayer
+while not LP do task.wait(0.1); LP = Players.LocalPlayer end
+
+-- =====================================================================
+-- CONFIG
+-- =====================================================================
+local CONFIG = {
+    RequireKey = true,
+    SaveFile = "VeniceMenu/key.txt",
+    Jnkie = {
+        Service = "Dummy",
+        Identifier = "1242876",
+        SDK = "https://jnkie.com/sdk/library.lua",
+    },
+    KeyPages = {
+        Linkvertise = "https://jnkie.com/get-key/venice",
+        Lootlabs = "https://jnkie.com/get-key/venice-lootlabs",
+    },
+}
+
+local function jnkieReady()
+    local svc = CONFIG.Jnkie.Service
+    return svc ~= nil and svc ~= "" and svc ~= "Dummy"
+        and CONFIG.Jnkie.Identifier ~= nil and CONFIG.Jnkie.Identifier ~= ""
+end
+
+-- palette -------------------------------------------------------------
+local ACCENT  = Color3.fromRGB(140, 85, 255)
+local ACCENT2 = Color3.fromRGB(0, 225, 195)
+local BG      = Color3.fromRGB(16, 16, 22)
+local PANEL   = Color3.fromRGB(24, 24, 32)
+local ROW     = Color3.fromRGB(33, 33, 43)
+local TXT     = Color3.fromRGB(238, 238, 248)
+local MUTED   = Color3.fromRGB(140, 140, 160)
+local RED     = Color3.fromRGB(255, 90, 90)
+local ORANGE  = Color3.fromRGB(255, 170, 60)
+
+local FILTER = (function()
+    local ok, v = pcall(function() return Enum.RaycastFilterType.Exclude end)
+    return ok and v or Enum.RaycastFilterType.Blacklist
+end)()
+
+local flags  = {}
+local CONNS  = {}
+local espMap = {}
+local hitboxOriginals = {}
+
+local function track(c) CONNS[#CONNS + 1] = c; return c end
+local function clearConns()
+    for _, c in ipairs(CONNS) do pcall(function() c:Disconnect() end) end
+    CONNS = {}
+end
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local function corner(o, r) new("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
+local function stroke(o, c, t)
+    return new("UIStroke", { Color = c or ROW, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+end
+
+-- character helpers ---------------------------------------------------
+local function getChar()
+    local c = LP.Character or LP.CharacterAdded:Wait()
+    local h = c:FindFirstChildOfClass("Humanoid") or c:WaitForChild("Humanoid", 5)
+    local r = c:FindFirstChild("HumanoidRootPart") or c:WaitForChild("HumanoidRootPart", 5)
+    return c, h, r
+end
+
+local function alive()
+    local c = LP.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    return (h and h.Health > 0) and c, h
+end
+
+local function tag(plr) return ("%s (@%s)"):format(plr.DisplayName, plr.Name) end
+
+-- gui root ------------------------------------------------------------
+local function guiParent()
+    local ok, hui = pcall(function() return gethui and gethui() end)
+    if ok and hui then return hui end
+    return LP:WaitForChild("PlayerGui")
+end
+
+local Screen = new("ScreenGui", {
+    Name = "VeniceMenu", ResetOnSpawn = false, IgnoreGuiInset = true,
+    DisplayOrder = 9999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Enabled = false
+})
+local okParent = pcall(function() Screen.Parent = guiParent() end)
+if not okParent or not Screen.Parent then Screen.Parent = LP:WaitForChild("PlayerGui") end
+
+local Main = new("Frame", {
+    Size = UDim2.fromOffset(540, 360), Position = UDim2.new(0.5, -270, 0.5, -180),
+    BackgroundColor3 = BG, BorderSizePixel = 0, ClipsDescendants = true
+}, Screen)
+corner(Main, 12); stroke(Main, ACCENT, 1.5)
+
+local Header = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = PANEL, BorderSizePixel = 0
+}, Main)
+corner(Header, 12)
+new("Frame", { Size = UDim2.new(1, 0, 0, 14), Position = UDim2.new(0, 0, 1, -14),
+    BackgroundColor3 = PANEL, BorderSizePixel = 0 }, Header)
+new("TextLabel", {
+    Size = UDim2.new(1, -96, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+    TextColor3 = TXT, Text = "VENICE  ·  UNIVERSAL", TextTruncate = Enum.TextTruncate.AtEnd
+}, Header)
+new("TextLabel", {
+    Size = UDim2.fromOffset(70, 38), Position = UDim2.new(1, -86, 0, 0), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = ACCENT2, Text = "v2.5"
+}, Header)
+
+local MinBtn = new("TextButton", {
+    Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, -60, 0, 7),
+    BackgroundColor3 = ROW, Text = "–", Font = Enum.Font.GothamBold,
+    TextSize = 16, TextColor3 = TXT, BorderSizePixel = 0
+}, Header)
+corner(MinBtn, 6)
+
+local CloseBtn = new("TextButton", {
+    Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, -34, 0, 7),
+    BackgroundColor3 = ROW, Text = "×", Font = Enum.Font.GothamBold,
+    TextSize = 16, TextColor3 = TXT, BorderSizePixel = 0
+}, Header)
+corner(CloseBtn, 6)
+
+-- drag -----------------------------------------------------------------
+do
+    local dragging, start, origin
+    Header.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, start, origin = true, i.Position, Main.Position
+           
